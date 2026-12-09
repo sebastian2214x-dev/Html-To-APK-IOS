@@ -1,0 +1,43 @@
+name: Build IPA
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner macOS"
+        default: "macos-latest"
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Build
+        run: |
+          DT=26.0
+          if [ $(echo $DT | cut -d. -f1) -lt 12 ]; then
+            X14=$(ls -d /Applications/Xcode_14*.app 2>/dev/null | sort -V | tail -1)
+            if [ -n "$X14" ]; then sudo xcode-select -s "$X14"; else echo "::warning::Brak Xcode 14 na runnerze - minimalny iOS ustawiono na 12.0"; DT=12.0; fi
+          fi
+          echo "Docelowy minimalny iOS - $DT" >> $GITHUB_STEP_SUMMARY
+          OK=0
+          for T in $DT 27.0; do
+            if xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphoneos -derivedDataPath build IPHONEOS_DEPLOYMENT_TARGET=$T CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > build.log 2>&1; then OK=1; USED=$T; break; fi
+            if ! grep -q "supported deployment target" build.log; then tail -80 build.log; exit 1; fi
+            echo "::warning::Xcode nie wspiera iOS $T - próbuję wyższego"
+          done
+          if [ "$OK" != "1" ]; then tail -80 build.log; exit 1; fi
+          echo "Zbudowano dla minimalnego iOS $USED" >> $GITHUB_STEP_SUMMARY
+          mkdir Payload && cp -R build/Build/Products/Release-iphoneos/App.app Payload/
+          zip -qr HTMLtoAPKiOS.ipa Payload
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipa
+          path: "*.ipa"
+
